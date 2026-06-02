@@ -1,0 +1,14 @@
+<svg width="96" height="96" viewBox="0 0 96 96" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title">
+  <title id="title">WidgetChat icon</title>
+  <rect x="10" y="10" width="76" height="76" rx="18" fill="#1F7A5F"/>
+  <rect x="18" y="18" width="60" height="60" rx="14" fill="url(#paint0_linear)"/>
+  <path d="M29 33C29 27.477 33.477 23 39 23H58C63.523 23 68 27.477 68 33V46C68 51.523 63.523 56 58 56H48L36 67V56C32.134 56 29 52.866 29 49V33Z" stroke="white" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M39 37H58M39 47H51" stroke="white" stroke-width="5" stroke-linecap="round"/>
+  <path d="M64 24L67 18L70 24L76 27L70 30L67 36L64 30L58 27L64 24Z" fill="#FCD34D"/>
+  <defs>
+    <linearGradient id="paint0_linear" x1="18" y1="18" x2="78" y2="78" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2A9D79"/>
+      <stop offset="1" stop-color="#145B44"/>
+    </linearGradient>
+  </defs>
+</svg>
