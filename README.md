@@ -37,6 +37,19 @@ GEMINI_MODEL=gemini-1.5-flash
 npm run dev
 ```
 
+## Deploy na Vercel
+
+No dashboard, o snippet usa primeiro o host real da pagina atual. Em producao na Vercel,
+ele deve sair como:
+
+```html
+<script async src="https://widgetchat-five.vercel.app/widget.js?token=TOKEN_DO_BOT"></script>
+```
+
+Se `NEXT_PUBLIC_SITE_URL` estiver configurado na Vercel, mantenha o valor como
+`https://widgetchat-five.vercel.app` para callbacks de autenticacao e outros fallbacks.
+Nao use `http://localhost:3000` em variaveis de producao.
+
 ## Fluxo principal
 
 - `/login`: cadastro e autenticação com Supabase Auth.

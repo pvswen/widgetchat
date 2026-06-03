@@ -48,14 +48,13 @@ function getTopQuestions(messages: ChatMessage[]) {
 }
 
 async function getOrigin() {
-  if (process.env.NEXT_PUBLIC_SITE_URL) {
-    return getSiteUrl();
-  }
-
   const headerStore = await headers();
-  const host = headerStore.get("host");
-  const protocol = headerStore.get("x-forwarded-proto") ?? "http";
-  return host ? `${protocol}://${host}` : "http://localhost:3000";
+  const forwardedHost = headerStore.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const host = forwardedHost ?? headerStore.get("host")?.split(",")[0]?.trim();
+  const forwardedProto = headerStore.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const protocol = forwardedProto ?? (host?.startsWith("localhost") ? "http" : "https");
+
+  return host ? `${protocol}://${host}` : getSiteUrl();
 }
 
 async function getDashboardData(bot: Bot) {
