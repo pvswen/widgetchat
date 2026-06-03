@@ -19,6 +19,8 @@ export type Database = {
           color: string;
           welcome_message: string;
           widget_token: string;
+          allowed_domains: string[];
+          daily_session_limit: number;
           created_at: string;
           updated_at: string;
         };
@@ -29,6 +31,8 @@ export type Database = {
           color?: string;
           welcome_message?: string;
           widget_token?: string;
+          allowed_domains?: string[];
+          daily_session_limit?: number;
           created_at?: string;
           updated_at?: string;
         };
@@ -39,6 +43,8 @@ export type Database = {
           color?: string;
           welcome_message?: string;
           widget_token?: string;
+          allowed_domains?: string[];
+          daily_session_limit?: number;
           created_at?: string;
           updated_at?: string;
         };

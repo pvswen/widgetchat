@@ -27,6 +27,7 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
 SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 GEMINI_API_KEY=your-gemini-api-key
 GEMINI_MODEL=gemini-2.5-flash
+NEXT_PUBLIC_DEMO_WIDGET_TOKEN=
 ```
 
 3. Execute `supabase/schema.sql` no SQL Editor do Supabase.
@@ -52,6 +53,7 @@ Nao use `http://localhost:3000` em variaveis de producao.
 
 ## Fluxo principal
 
+- `/demo`: vitrine publica para portfolio com o widget incorporado.
 - `/login`: cadastro e autenticação com Supabase Auth.
 - `/dashboard`: configuração do bot, FAQ, snippet e analytics.
 - `/api/widget-config`: configuração pública do widget por token.
@@ -63,3 +65,9 @@ O snippet gerado no dashboard segue este formato:
 ```html
 <script async src="https://seu-dominio.com/widget.js?token=TOKEN_DO_BOT"></script>
 ```
+
+## Controles de demo
+
+- Configure `NEXT_PUBLIC_DEMO_WIDGET_TOKEN` com o token de um bot real para a pagina `/demo`.
+- No dashboard, use "Dominios permitidos" para restringir onde o widget pode chamar a API.
+- O bot tambem tem limite diario de novas conversas e limite rapido por visitante/IP.

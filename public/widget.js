@@ -65,9 +65,37 @@
     return node;
   }
 
+  function readTranscript(key) {
+    var raw = storageGet(key);
+
+    if (!raw) {
+      return [];
+    }
+
+    try {
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      return parsed
+        .filter(function (message) {
+          return message && typeof message.role === "string" && typeof message.text === "string";
+        })
+        .slice(-20);
+    } catch {
+      return [];
+    }
+  }
+
+  function persistTranscript(key, transcript) {
+    storageSet(key, JSON.stringify(transcript.slice(-20)));
+  }
+
   var visitorId = getVisitorId();
   var sessionStorageKey = "widgetchat:session:" + token;
   var sessionId = storageGet(sessionStorageKey);
+  var transcriptStorageKey = "widgetchat:messages:" + token;
+  var transcript = readTranscript(transcriptStorageKey);
   var host = el("div");
   host.setAttribute("data-widgetchat-token", token);
   document.body.appendChild(host);
@@ -106,6 +134,8 @@
   container.style.setProperty("--wc-color", state.color);
 
   var panel = el("section", "wc-panel");
+  panel.id = "widgetchat-panel";
+  panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-label", "Chat WidgetChat");
 
   var header = el("div", "wc-header");
@@ -121,11 +151,13 @@
   header.appendChild(closeButton);
 
   var messages = el("div", "wc-messages");
+  messages.setAttribute("aria-live", "polite");
   var form = el("form", "wc-form");
   var input = el("input", "wc-input");
   input.type = "text";
   input.placeholder = "Digite sua mensagem";
   input.autocomplete = "off";
+  input.maxLength = 2000;
   var send = el("button", "wc-send", "Enviar");
   send.type = "submit";
   form.appendChild(input);
@@ -134,6 +166,8 @@
   var launcher = el("button", "wc-launcher");
   launcher.type = "button";
   launcher.setAttribute("aria-label", "Abrir chat");
+  launcher.setAttribute("aria-controls", "widgetchat-panel");
+  launcher.setAttribute("aria-expanded", "false");
   launcher.innerHTML =
     '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 6.8C5 5.25 6.25 4 7.8 4h8.4C17.75 4 19 5.25 19 6.8v5.4c0 1.55-1.25 2.8-2.8 2.8h-3.83L8.4 18.3c-.45.38-1.15.06-1.15-.53V15H7.8C6.25 15 5 13.75 5 12.2V6.8Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.4 8.4h7.2M8.4 11h5.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 
@@ -145,11 +179,17 @@
   root.appendChild(style);
   root.appendChild(container);
 
-  function appendMessage(role, text) {
+  function appendMessage(role, text, shouldPersist) {
     var message = el("div", "wc-message " + role);
     message.textContent = text;
     messages.appendChild(message);
     messages.scrollTop = messages.scrollHeight;
+
+    if (shouldPersist !== false) {
+      transcript.push({ role: role, text: text });
+      persistTranscript(transcriptStorageKey, transcript);
+    }
+
     return message;
   }
 
@@ -161,7 +201,13 @@
     title.textContent = state.name;
 
     if (!messages.childNodes.length) {
-      appendMessage("assistant", state.welcomeMessage);
+      if (transcript.length) {
+        transcript.forEach(function (message) {
+          appendMessage(message.role, message.text, false);
+        });
+      } else {
+        appendMessage("assistant", state.welcomeMessage);
+      }
     }
   }
 
@@ -169,6 +215,7 @@
     state.open = open;
     panel.classList.toggle("is-open", open);
     launcher.setAttribute("aria-label", open ? "Fechar chat" : "Abrir chat");
+    launcher.setAttribute("aria-expanded", open ? "true" : "false");
 
     if (open) {
       window.setTimeout(function () {
@@ -181,12 +228,13 @@
     state.loading = loading;
     input.disabled = loading;
     send.disabled = loading;
+    send.textContent = loading ? "..." : "Enviar";
   }
 
   async function sendMessage(text) {
     appendMessage("user", text);
     setLoading(true);
-    var loadingMessage = appendMessage("assistant", "Digitando...");
+    var loadingMessage = appendMessage("assistant", "Digitando...", false);
 
     try {
       var response = await fetch(baseUrl + "/api/chat", {
@@ -210,6 +258,8 @@
 
       sessionId = payload.sessionId;
       storageSet(sessionStorageKey, sessionId);
+      transcript.push({ role: "assistant", text: payload.reply || "Não consegui responder agora." });
+      persistTranscript(transcriptStorageKey, transcript);
       loadingMessage.textContent = payload.reply || "Não consegui responder agora.";
     } catch {
       loadingMessage.textContent = "Não foi possível responder agora. Tente novamente em instantes.";
@@ -225,6 +275,12 @@
 
   closeButton.addEventListener("click", function () {
     setOpen(false);
+  });
+
+  root.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      setOpen(false);
+    }
   });
 
   form.addEventListener("submit", function (event) {

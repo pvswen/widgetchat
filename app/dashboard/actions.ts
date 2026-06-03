@@ -1,6 +1,7 @@
 "use server";
 
 import { randomBytes } from "node:crypto";
+import { parseAllowedDomains } from "@/lib/security/widget-access";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -34,6 +35,8 @@ export async function createBotAction() {
     color: "#1f7a5f",
     welcome_message: "Olá! Como posso ajudar?",
     widget_token: randomBytes(24).toString("hex"),
+    allowed_domains: [],
+    daily_session_limit: 100,
   });
 
   if (error) {
@@ -48,6 +51,7 @@ export async function updateBotAction(formData: FormData) {
   const { supabase } = await requireUser();
   const botId = cleanText(formData.get("bot_id"));
   const color = cleanText(formData.get("color"), "#1f7a5f");
+  const dailySessionLimit = Number(formData.get("daily_session_limit") ?? 100);
 
   if (!botId) {
     redirect("/dashboard?error=Bot%20não%20encontrado");
@@ -66,6 +70,10 @@ export async function updateBotAction(formData: FormData) {
         formData.get("welcome_message"),
         "Olá! Como posso ajudar?",
       ).slice(0, 240),
+      allowed_domains: parseAllowedDomains(String(formData.get("allowed_domains") ?? "")),
+      daily_session_limit: Number.isFinite(dailySessionLimit)
+        ? Math.min(Math.max(Math.trunc(dailySessionLimit), 1), 1000)
+        : 100,
     })
     .eq("id", botId);
 
@@ -101,6 +109,36 @@ export async function addFaqAction(formData: FormData) {
 
   revalidatePath("/dashboard");
   redirect("/dashboard?message=FAQ%20adicionado");
+}
+
+export async function updateFaqAction(formData: FormData) {
+  const { supabase } = await requireUser();
+  const faqId = cleanText(formData.get("faq_id"));
+  const botId = cleanText(formData.get("bot_id"));
+  const question = cleanText(formData.get("question")).slice(0, 500);
+  const answer = cleanText(formData.get("answer")).slice(0, 2000);
+  const order = Number(formData.get("order") ?? 0);
+
+  if (!faqId || !botId || !question || !answer) {
+    redirect("/dashboard?error=Preencha%20pergunta%20e%20resposta");
+  }
+
+  const { error } = await supabase
+    .from("faq_items")
+    .update({
+      question,
+      answer,
+      order: Number.isFinite(order) ? Math.trunc(order) : 0,
+    })
+    .eq("id", faqId)
+    .eq("bot_id", botId);
+
+  if (error) {
+    redirect(`/dashboard?error=${encodeURIComponent(error.message)}`);
+  }
+
+  revalidatePath("/dashboard");
+  redirect("/dashboard?message=FAQ%20atualizado");
 }
 
 export async function deleteFaqAction(formData: FormData) {

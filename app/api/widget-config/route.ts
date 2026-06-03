@@ -1,4 +1,5 @@
 import { optionsResponse, widgetCorsHeaders } from "@/lib/http/cors";
+import { getRequestOrigin, isOriginAllowed } from "@/lib/security/widget-access";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { NextResponse, type NextRequest } from "next/server";
 
@@ -19,7 +20,7 @@ export async function GET(request: NextRequest) {
   const supabase = createSupabaseServiceClient();
   const { data: bot, error } = await supabase
     .from("bots")
-    .select("name,color,welcome_message")
+    .select("name,color,welcome_message,allowed_domains,daily_session_limit")
     .eq("widget_token", token)
     .maybeSingle();
 
@@ -37,11 +38,19 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  if (!isOriginAllowed(bot.allowed_domains, getRequestOrigin(request))) {
+    return NextResponse.json(
+      { error: "Domínio não autorizado para este widget" },
+      { status: 403, headers: widgetCorsHeaders },
+    );
+  }
+
   return NextResponse.json(
     {
       name: bot.name,
       color: bot.color,
       welcomeMessage: bot.welcome_message,
+      dailySessionLimit: bot.daily_session_limit,
     },
     { headers: widgetCorsHeaders },
   );

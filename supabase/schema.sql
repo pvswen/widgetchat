@@ -14,9 +14,30 @@ create table if not exists public.bots (
   color text not null default '#2563eb' check (color ~ '^#[0-9A-Fa-f]{6}$'),
   welcome_message text not null default 'Ola! Como posso ajudar?',
   widget_token text not null unique default encode(gen_random_bytes(24), 'hex'),
+  allowed_domains text[] not null default '{}',
+  daily_session_limit integer not null default 100 check (daily_session_limit between 1 and 1000),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.bots
+  add column if not exists allowed_domains text[] not null default '{}';
+
+alter table public.bots
+  add column if not exists daily_session_limit integer not null default 100;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'bots_daily_session_limit_check'
+  ) then
+    alter table public.bots
+      add constraint bots_daily_session_limit_check
+      check (daily_session_limit between 1 and 1000);
+  end if;
+end $$;
 
 create table if not exists public.faq_items (
   id uuid primary key default gen_random_uuid(),

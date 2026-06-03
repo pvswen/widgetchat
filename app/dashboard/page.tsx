@@ -4,10 +4,12 @@ import {
   deleteFaqAction,
   signOutAction,
   updateBotAction,
+  updateFaqAction,
 } from "@/app/dashboard/actions";
 import { CopyButton } from "@/app/dashboard/copy-button";
 import { getGeminiModel } from "@/lib/gemini/model";
 import { getSiteUrl } from "@/lib/env";
+import { formatAllowedDomains } from "@/lib/security/widget-access";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { Database } from "@/lib/supabase/types";
 import { headers } from "next/headers";
@@ -16,7 +18,14 @@ import { redirect } from "next/navigation";
 
 type Bot = Database["public"]["Tables"]["bots"]["Row"];
 type FaqItem = Database["public"]["Tables"]["faq_items"]["Row"];
-type ChatMessage = Pick<Database["public"]["Tables"]["chat_messages"]["Row"], "content">;
+type ChatSession = Pick<
+  Database["public"]["Tables"]["chat_sessions"]["Row"],
+  "id" | "visitor_id" | "created_at"
+>;
+type ChatMessage = Pick<
+  Database["public"]["Tables"]["chat_messages"]["Row"],
+  "session_id" | "content" | "created_at"
+>;
 
 type DashboardPageProps = {
   searchParams: Promise<{
@@ -48,6 +57,13 @@ function getTopQuestions(messages: ChatMessage[]) {
     .slice(0, 5);
 }
 
+function formatDateTime(value: string) {
+  return new Intl.DateTimeFormat("pt-BR", {
+    dateStyle: "short",
+    timeStyle: "short",
+  }).format(new Date(value));
+}
+
 async function getOrigin() {
   const headerStore = await headers();
   const forwardedHost = headerStore.get("x-forwarded-host")?.split(",")[0]?.trim();
@@ -70,26 +86,34 @@ async function getDashboardData(bot: Bot) {
       .order("created_at", { ascending: true }),
     supabase
       .from("chat_sessions")
-      .select("id", { count: "exact" })
+      .select("id,visitor_id,created_at", { count: "exact" })
       .eq("bot_id", bot.id)
       .order("created_at", { ascending: false })
       .limit(500),
   ]);
 
-  const sessionIds = sessions?.map((session) => session.id) ?? [];
-  const { data: userMessages } = sessionIds.length
+  const typedSessions = (sessions ?? []) as ChatSession[];
+  const sessionIds = typedSessions.map((session) => session.id);
+  const { data: userMessages, count: userMessageCount } = sessionIds.length
     ? await supabase
         .from("chat_messages")
-        .select("content")
+        .select("session_id,content,created_at", { count: "exact" })
         .eq("role", "user")
         .in("session_id", sessionIds)
+        .order("created_at", { ascending: false })
         .limit(500)
-    : { data: [] };
+    : { data: [], count: 0 };
+
+  const since = Date.now() - 24 * 60 * 60 * 1000;
+  const typedUserMessages = (userMessages ?? []) as ChatMessage[];
 
   return {
     faqItems: faqItems ?? [],
     totalChats: totalChats ?? 0,
-    topQuestions: getTopQuestions(userMessages ?? []),
+    chatsToday: typedSessions.filter((session) => new Date(session.created_at).getTime() >= since).length,
+    userMessageCount: userMessageCount ?? 0,
+    recentQuestions: typedUserMessages.slice(0, 6),
+    topQuestions: getTopQuestions(typedUserMessages),
   };
 }
 
@@ -121,6 +145,47 @@ function Metric({ label, value }: { label: string; value: string | number }) {
   );
 }
 
+function WidgetPreview({ bot }: { bot: Bot }) {
+  return (
+    <section className="rounded-lg border border-line/90 bg-white/95 p-5 shadow-[0_18px_45px_rgba(21,26,23,0.06)]">
+      <h2 className="text-xl font-semibold">Preview</h2>
+      <div className="mt-4 overflow-hidden rounded-lg border border-line bg-surface-soft">
+        <div
+          className="flex items-center justify-between px-4 py-3 text-white"
+          style={{ backgroundColor: bot.color }}
+        >
+          <div>
+            <p className="text-sm font-semibold">{bot.name}</p>
+            <p className="text-xs opacity-85">Online</p>
+          </div>
+          <span className="grid size-8 place-items-center rounded-md border border-white/25 bg-white/15 text-xl">
+            ×
+          </span>
+        </div>
+        <div className="space-y-3 p-4">
+          <p className="max-w-[86%] rounded-md border border-line bg-white p-3 text-sm leading-6 text-foreground shadow-sm">
+            {bot.welcome_message}
+          </p>
+          <p
+            className="ml-auto max-w-[82%] rounded-md p-3 text-sm leading-6 text-white shadow-sm"
+            style={{ backgroundColor: bot.color }}
+          >
+            Qual é o prazo de entrega?
+          </p>
+        </div>
+        <div className="grid grid-cols-[1fr_auto] gap-2 border-t border-line bg-white p-3">
+          <div className="h-10 rounded-md border border-line bg-white px-3 py-2 text-sm text-muted">
+            Digite sua mensagem
+          </div>
+          <div className="grid h-10 place-items-center rounded-md bg-foreground px-3 text-sm font-semibold text-white">
+            Enviar
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default async function DashboardPage({ searchParams }: DashboardPageProps) {
   const params = await searchParams;
   const supabase = await createSupabaseServerClient();
@@ -147,6 +212,9 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
     : {
         faqItems: [] as FaqItem[],
         totalChats: 0,
+        chatsToday: 0,
+        userMessageCount: 0,
+        recentQuestions: [] as ChatMessage[],
         topQuestions: [] as ReturnType<typeof getTopQuestions>,
       };
 
@@ -212,10 +280,11 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
               />
             </div>
 
-            <section className="grid gap-4 md:grid-cols-3">
+            <section className="grid gap-4 md:grid-cols-4">
               <Metric label="Chats" value={data.totalChats} />
+              <Metric label="Chats 24h" value={data.chatsToday} />
+              <Metric label="Mensagens" value={data.userMessageCount} />
               <Metric label="Itens de FAQ" value={data.faqItems.length} />
-              <Metric label="Modelo" value={getGeminiModel()} />
             </section>
 
             <section className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
@@ -251,6 +320,30 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
                         name="welcome_message"
                         defaultValue={bot.welcome_message}
                         maxLength={240}
+                        required
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-sm font-medium text-foreground">Domínios permitidos</span>
+                      <textarea
+                        className="mt-1 min-h-20 w-full rounded-md border border-line bg-white px-3 py-2 text-sm outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
+                        name="allowed_domains"
+                        defaultValue={formatAllowedDomains(bot.allowed_domains)}
+                        placeholder={"seudominio.com\nwww.seudominio.com"}
+                      />
+                      <span className="mt-1 block text-xs leading-5 text-muted">
+                        Deixe vazio para aceitar qualquer site. Use um domínio por linha.
+                      </span>
+                    </label>
+                    <label className="block">
+                      <span className="text-sm font-medium text-foreground">Limite diário de novas conversas</span>
+                      <input
+                        className="mt-1 h-11 w-36 rounded-md border border-line bg-white px-3 text-sm outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
+                        name="daily_session_limit"
+                        type="number"
+                        min={1}
+                        max={1000}
+                        defaultValue={bot.daily_session_limit}
                         required
                       />
                     </label>
@@ -295,13 +388,45 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
                   <div className="mt-6 divide-y divide-line">
                     {data.faqItems.length ? (
                       data.faqItems.map((item) => (
-                        <article key={item.id} className="grid gap-3 py-4 md:grid-cols-[1fr_auto]">
-                          <div>
-                            <h3 className="font-semibold">{item.question}</h3>
-                            <p className="mt-2 whitespace-pre-line text-sm leading-6 text-muted">
-                              {item.answer}
-                            </p>
-                          </div>
+                        <article key={item.id} className="grid gap-3 py-4">
+                          <form action={updateFaqAction} className="grid gap-3">
+                            <input type="hidden" name="faq_id" value={item.id} />
+                            <input type="hidden" name="bot_id" value={bot.id} />
+                            <div className="grid gap-3 md:grid-cols-[96px_1fr]">
+                              <label className="block">
+                                <span className="text-xs font-medium text-muted">Ordem</span>
+                                <input
+                                  className="mt-1 h-10 w-full rounded-md border border-line bg-white px-3 text-sm outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
+                                  name="order"
+                                  type="number"
+                                  defaultValue={item.order}
+                                />
+                              </label>
+                              <label className="block">
+                                <span className="text-xs font-medium text-muted">Pergunta</span>
+                                <input
+                                  className="mt-1 h-10 w-full rounded-md border border-line bg-white px-3 text-sm outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
+                                  name="question"
+                                  defaultValue={item.question}
+                                  maxLength={500}
+                                  required
+                                />
+                              </label>
+                            </div>
+                            <label className="block">
+                              <span className="text-xs font-medium text-muted">Resposta</span>
+                              <textarea
+                                className="mt-1 min-h-24 w-full rounded-md border border-line bg-white px-3 py-2 text-sm outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
+                                name="answer"
+                                defaultValue={item.answer}
+                                maxLength={2000}
+                                required
+                              />
+                            </label>
+                            <button className="h-10 w-fit rounded-md border border-line bg-white px-3 text-sm font-semibold text-foreground shadow-sm transition hover:border-brand hover:text-brand">
+                              Salvar FAQ
+                            </button>
+                          </form>
                           <form action={deleteFaqAction}>
                             <input type="hidden" name="faq_id" value={item.id} />
                             <input type="hidden" name="bot_id" value={bot.id} />
@@ -319,6 +444,28 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
               </div>
 
               <aside className="space-y-6">
+                <WidgetPreview bot={bot} />
+
+                <section className="rounded-lg border border-line/90 bg-white/95 p-5 shadow-[0_18px_45px_rgba(21,26,23,0.06)]">
+                  <h2 className="text-xl font-semibold">Operação</h2>
+                  <div className="mt-4 space-y-3 text-sm">
+                    <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-surface-soft p-3">
+                      <span className="text-muted">Modelo</span>
+                      <span className="font-semibold">{getGeminiModel()}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-white p-3">
+                      <span className="text-muted">Domínios</span>
+                      <span className="font-semibold">
+                        {bot.allowed_domains.length ? bot.allowed_domains.length : "Todos"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-white p-3">
+                      <span className="text-muted">Limite diário</span>
+                      <span className="font-semibold">{bot.daily_session_limit}</span>
+                    </div>
+                  </div>
+                </section>
+
                 <section className="rounded-lg border border-line/90 bg-white/95 p-5 shadow-[0_18px_45px_rgba(21,26,23,0.06)]">
                   <div className="flex items-center justify-between gap-3">
                     <h2 className="text-xl font-semibold">Snippet</h2>
@@ -344,6 +491,25 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
                       ))
                     ) : (
                       <p className="text-sm text-muted">Sem perguntas registradas ainda.</p>
+                    )}
+                  </div>
+                </section>
+
+                <section className="rounded-lg border border-line/90 bg-white/95 p-5 shadow-[0_18px_45px_rgba(21,26,23,0.06)]">
+                  <h2 className="text-xl font-semibold">Perguntas recentes</h2>
+                  <div className="mt-4 space-y-3">
+                    {data.recentQuestions.length ? (
+                      data.recentQuestions.map((question) => (
+                        <div
+                          key={`${question.session_id}-${question.created_at}-${question.content}`}
+                          className="rounded-md border border-line bg-white p-3"
+                        >
+                          <p className="text-sm font-medium">{question.content}</p>
+                          <p className="mt-1 text-xs text-muted">{formatDateTime(question.created_at)}</p>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="text-sm text-muted">Sem histórico de perguntas ainda.</p>
                     )}
                   </div>
                 </section>

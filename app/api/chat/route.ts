@@ -2,6 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 import { optionsResponse, widgetCorsHeaders } from "@/lib/http/cors";
 import { getGeminiModel } from "@/lib/gemini/model";
 import { requiredEnv } from "@/lib/env";
+import { getRequestOrigin, isOriginAllowed } from "@/lib/security/widget-access";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type { ChatRole, Database } from "@/lib/supabase/types";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -9,7 +10,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 type BotRow = Pick<
   Database["public"]["Tables"]["bots"]["Row"],
-  "id" | "name" | "widget_token"
+  "id" | "name" | "widget_token" | "allowed_domains" | "daily_session_limit"
 >;
 type FaqRow = Pick<Database["public"]["Tables"]["faq_items"]["Row"], "question" | "answer">;
 type RecentMessage = {
@@ -23,6 +24,24 @@ type ChatRequestBody = {
   sessionId?: string;
   message?: string;
 };
+
+type RateLimitEntry = {
+  count: number;
+  resetAt: number;
+};
+
+const burstLimitStore = new Map<string, RateLimitEntry>();
+const BURST_WINDOW_MS = 60_000;
+const BURST_MAX_MESSAGES = 8;
+
+class PublicChatError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 export async function OPTIONS() {
   return optionsResponse();
@@ -45,7 +64,7 @@ function parseBody(body: unknown): ChatRequestBody {
 
 async function getOrCreateSession(
   supabase: SupabaseClient<Database>,
-  botId: string,
+  bot: BotRow,
   visitorId: string,
   sessionId?: string,
 ) {
@@ -54,7 +73,8 @@ async function getOrCreateSession(
       .from("chat_sessions")
       .select("id")
       .eq("id", sessionId)
-      .eq("bot_id", botId)
+      .eq("bot_id", bot.id)
+      .eq("visitor_id", visitorId)
       .maybeSingle();
 
     if (existingSession) {
@@ -62,10 +82,28 @@ async function getOrCreateSession(
     }
   }
 
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const { count, error: countError } = await supabase
+    .from("chat_sessions")
+    .select("id", { count: "exact", head: true })
+    .eq("bot_id", bot.id)
+    .gte("created_at", since);
+
+  if (countError) {
+    throw new Error(countError.message);
+  }
+
+  if ((count ?? 0) >= bot.daily_session_limit) {
+    throw new PublicChatError(
+      429,
+      "Este bot atingiu o limite diário de novas conversas.",
+    );
+  }
+
   const { data: session, error } = await supabase
     .from("chat_sessions")
     .insert({
-      bot_id: botId,
+      bot_id: bot.id,
       visitor_id: visitorId,
     })
     .select("id")
@@ -76,6 +114,30 @@ async function getOrCreateSession(
   }
 
   return session.id;
+}
+
+function getClientIp(request: NextRequest) {
+  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+}
+
+function assertBurstLimit(botId: string, visitorId: string, request: NextRequest) {
+  const now = Date.now();
+  const key = `${botId}:${visitorId}:${getClientIp(request)}`;
+  const current = burstLimitStore.get(key);
+
+  if (!current || current.resetAt <= now) {
+    burstLimitStore.set(key, {
+      count: 1,
+      resetAt: now + BURST_WINDOW_MS,
+    });
+    return;
+  }
+
+  if (current.count >= BURST_MAX_MESSAGES) {
+    throw new PublicChatError(429, "Muitas mensagens em pouco tempo. Tente novamente em instantes.");
+  }
+
+  current.count += 1;
 }
 
 function buildFaqContext(faqItems: FaqRow[]) {
@@ -94,6 +156,37 @@ function buildFaqContext(faqItems: FaqRow[]) {
     .join("\n\n");
 }
 
+function selectRelevantFaqItems(faqItems: FaqRow[], message: string) {
+  const terms = new Set(
+    message
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .split(/[^a-z0-9]+/i)
+      .filter((term) => term.length >= 3),
+  );
+
+  if (!terms.size) {
+    return faqItems.slice(0, 8);
+  }
+
+  return faqItems
+    .map((item, index) => {
+      const searchable = `${item.question} ${item.answer}`
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+      const score = Array.from(terms).reduce((total, term) => {
+        return total + (searchable.includes(term) ? 1 : 0);
+      }, 0);
+
+      return { item, index, score };
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, 8)
+    .map((entry) => entry.item);
+}
+
 function buildHistory(messages: RecentMessage[]) {
   if (!messages.length) {
     return "Sem histórico anterior.";
@@ -110,6 +203,7 @@ function buildHistory(messages: RecentMessage[]) {
 async function generateReply(bot: BotRow, faqItems: FaqRow[], history: RecentMessage[], message: string) {
   const ai = new GoogleGenAI({ apiKey: requiredEnv("GEMINI_API_KEY") });
   const model = getGeminiModel();
+  const selectedFaqItems = selectRelevantFaqItems(faqItems, message);
 
   const response = await ai.models.generateContent({
     model,
@@ -120,7 +214,7 @@ async function generateReply(bot: BotRow, faqItems: FaqRow[], history: RecentMes
           {
             text: [
               "Base de FAQ:",
-              buildFaqContext(faqItems),
+              buildFaqContext(selectedFaqItems),
               "",
               "Histórico recente:",
               buildHistory(history),
@@ -167,7 +261,7 @@ export async function POST(request: NextRequest) {
     const supabase = createSupabaseServiceClient();
     const { data: bot, error: botError } = await supabase
       .from("bots")
-      .select("id,name,widget_token")
+      .select("id,name,widget_token,allowed_domains,daily_session_limit")
       .eq("widget_token", token)
       .maybeSingle();
 
@@ -179,6 +273,12 @@ export async function POST(request: NextRequest) {
       return json({ error: "Bot não encontrado" }, 404);
     }
 
+    if (!isOriginAllowed(bot.allowed_domains, getRequestOrigin(request))) {
+      return json({ error: "Domínio não autorizado para este widget" }, 403);
+    }
+
+    assertBurstLimit(bot.id, visitorId, request);
+
     const [{ data: faqItems }, sessionId] = await Promise.all([
       supabase
         .from("faq_items")
@@ -186,7 +286,7 @@ export async function POST(request: NextRequest) {
         .eq("bot_id", bot.id)
         .order("order", { ascending: true })
         .order("created_at", { ascending: true }),
-      getOrCreateSession(supabase, bot.id, visitorId, body.sessionId),
+      getOrCreateSession(supabase, bot, visitorId, body.sessionId),
     ]);
 
     const { error: userMessageError } = await supabase.from("chat_messages").insert({
@@ -225,6 +325,10 @@ export async function POST(request: NextRequest) {
       visitorId,
     });
   } catch (error) {
+    if (error instanceof PublicChatError) {
+      return json({ error: error.message }, error.status);
+    }
+
     console.error("widgetchat_chat_error", error);
     return json({ error: "Não foi possível processar a mensagem agora" }, 500);
   }
