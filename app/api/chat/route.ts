@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { optionsResponse, widgetCorsHeaders } from "@/lib/http/cors";
+import { getGeminiModel } from "@/lib/gemini/model";
 import { requiredEnv } from "@/lib/env";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type { ChatRole, Database } from "@/lib/supabase/types";
@@ -108,7 +109,7 @@ function buildHistory(messages: RecentMessage[]) {
 
 async function generateReply(bot: BotRow, faqItems: FaqRow[], history: RecentMessage[], message: string) {
   const ai = new GoogleGenAI({ apiKey: requiredEnv("GEMINI_API_KEY") });
-  const model = process.env.GEMINI_MODEL ?? "gemini-1.5-flash";
+  const model = getGeminiModel();
 
   const response = await ai.models.generateContent({
     model,

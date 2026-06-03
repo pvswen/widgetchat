@@ -6,6 +6,7 @@ import {
   updateBotAction,
 } from "@/app/dashboard/actions";
 import { CopyButton } from "@/app/dashboard/copy-button";
+import { getGeminiModel } from "@/lib/gemini/model";
 import { getSiteUrl } from "@/lib/env";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { Database } from "@/lib/supabase/types";
@@ -214,7 +215,7 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
             <section className="grid gap-4 md:grid-cols-3">
               <Metric label="Chats" value={data.totalChats} />
               <Metric label="Itens de FAQ" value={data.faqItems.length} />
-              <Metric label="Modelo" value={process.env.GEMINI_MODEL ?? "gemini-1.5-flash"} />
+              <Metric label="Modelo" value={getGeminiModel()} />
             </section>
 
             <section className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
